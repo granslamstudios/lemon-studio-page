@@ -5,7 +5,9 @@ export RUSTUP_HOME=/tmp/rustup
 export CARGO_HOME=/tmp/cargo
 export RUSTUP_INIT_SKIP_PATH_CHECK=yes
 
-curl -fL "https://rust-lang.org" -o /tmp/rustup-init
+HOST="static.rust-lang.org"
+FILE="rustup/dist/x86_64-unknown-linux-gnu/rustup-init"
+curl -fL "https://${HOST}/${FILE}" -o /tmp/rustup-init
 chmod +x /tmp/rustup-init
 /tmp/rustup-init -y --no-modify-path
 
