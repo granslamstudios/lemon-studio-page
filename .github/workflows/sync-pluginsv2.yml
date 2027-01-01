@@ -1,0 +1,37 @@
+name: Pull Plugins from Lemon Studio
+
+on:
+  schedule:
+    - cron: '0 0 * * *' # Runs automatically once a day at midnight UTC
+  workflow_dispatch:    # Adds a manual "Run workflow" button
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout original Lemon Studio repo
+        uses: actions/checkout@v4
+        with:
+          # Replace 'ORIGINAL_OWNER' with the creator of lemon-studio
+          repository: ItsAlphaNeon/lemon-studio
+          path: upstream
+
+      - name: Checkout your fork
+        uses: actions/checkout@v4
+        with:
+          path: my-fork
+
+      - name: Copy plugins folder and commit
+        run: |
+          rm -rf my-fork/plugins
+          cp -r upstream/plugins my-fork/plugins
+          
+          cd my-fork
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@github.com"
+          
+          git add plugins
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: update plugins from upstream lemon-studio"
+            git push
+          fi
