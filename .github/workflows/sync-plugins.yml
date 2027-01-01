@@ -1,0 +1,23 @@
+name: Sync Plugins to Lemon Studio
+
+on:
+  push:
+    branches: [ main ]
+    paths: [ 'plugins/**' ]
+  workflow_dispatch:
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Push plugins folder to fork
+        uses: cpina/github-action-push-to-another-repository@main
+        env:
+          API_TOKEN_GITHUB: ${{ secrets.FORK_SYNC_TOKEN }}
+        with:
+          source-directory: 'plugins'
+          destination-github-username: 'YOUR_USERNAME'
+          destination-repository-name: 'lemon-studio'
+          target-directory: 'plugins'
