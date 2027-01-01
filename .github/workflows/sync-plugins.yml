@@ -18,6 +18,6 @@ jobs:
           API_TOKEN_GITHUB: ${{ secrets.FORK_SYNC_TOKEN }}
         with:
           source-directory: 'plugins'
-          destination-github-username: 'YOUR_USERNAME'
-          destination-repository-name: 'lemon-studio'
+          destination-github-username: 'granslamstudios'
+          destination-repository-name: 'lemon-studio-page'
           target-directory: 'plugins'
