@@ -1,0 +1,16 @@
+name: Update Cargo.lock
+on:
+  workflow_dispatch:
+
+jobs:
+  update-lock:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly-2025-11-06
+      - run: cargo update --workspace
+      - uses: stefanzweifel/git-auto-commit-action@v5
+        with:
+          commit_message: "Update Cargo.lock"
