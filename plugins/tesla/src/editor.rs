@@ -413,6 +413,20 @@ enum Drag {
     CurvePoint(usize),
 }
 
+/// What the host saves that the user changes in the editor (`Logic::take_edit`): the document's version, file and
+/// envelopes, its toggles, the recording settings. Not where the view is (playback scrolls it), not the editor's size,
+/// not the armed switch (the host's record button moves it), not a state the host loaded (`loaded`).
+#[derive(Clone, PartialEq)]
+struct EditMark {
+    version: u64,
+    path: String,
+    env: env::Envs,
+    view: state::View,
+    rec: state::Rec,
+    ignore: (bool, bool),
+    loaded: u64,
+}
+
 pub struct Logic {
     pub shared: Arc<Shared>,
     pub view: ViewState,
@@ -432,6 +446,11 @@ pub struct Logic {
     spectrum: Vec<u32>,
     spectrum_key: Option<(u64, u64, u64, u64, usize, usize, u8, u8)>,
     loaded: u64,
+    /// What the host was last told the editor's edits had made (`take_edit`).
+    told: Option<EditMark>,
+    /// Where a click put the cursor while playback was stopped or paused: the next Play starts there instead of where
+    /// playback was left (Edison's; issue #480).
+    seek: Option<usize>,
 }
 
 impl Logic {
@@ -454,6 +473,8 @@ impl Logic {
             spectrum: Vec::new(),
             spectrum_key: None,
             loaded,
+            told: None,
+            seek: None,
         }
     }
 
@@ -479,6 +500,27 @@ impl Logic {
 
     pub fn dragging(&self) -> bool {
         self.drag.is_some()
+    }
+
+    fn edit_mark(&self) -> EditMark {
+        let (version, path, env, mut view) = self.shared.with_doc(|d| (d.version, d.path.clone(), d.env.clone(), d.view.clone()));
+        (view.start, view.len, view.w, view.h) = (0.0, 0.0, 0, 0);
+        let mut rec = self.shared.rec();
+        rec.armed = false;
+        let ignore = (self.shared.ignore_host_sel.load(Ordering::Relaxed), self.shared.ignore_own_sel.load(Ordering::Relaxed));
+        EditMark { version, path, env, view, rec, ignore, loaded: self.shared.loaded.load(Ordering::Acquire) }
+    }
+
+    /// Whether the host is to be told that the user edited what it saves since the last call (host link `Edited`):
+    /// once a drag is let go and no tool panel is open (an effect's preview edits the document and takes it back). A
+    /// state the host loaded is no edit.
+    pub fn take_edit(&mut self) -> bool {
+        if self.drag.is_some() || self.view.amp.is_some() {
+            return false;
+        }
+        let now = self.edit_mark();
+        let told = self.told.replace(now.clone());
+        told.is_some_and(|t| t.loaded == now.loaded && t != now)
     }
 
     fn at(&self, x: f32, y: f32) -> Option<Target> {
@@ -592,13 +634,15 @@ impl Logic {
 
     // ------------------------------------------------------------------------------------------- transport
 
+    /// Play goes on where playback was paused or stopped, or from where a click put the cursor since (`seek`).
     fn play_pause(&mut self) {
         if self.shared.playing.load(Ordering::Relaxed) {
             self.shared.send(Play::Pause);
             self.shared.playing.store(false, Ordering::Relaxed);
+            self.seek = None;
             return;
         }
-        let at = self.shared.position();
+        let at = self.seek.take().map_or_else(|| self.shared.position(), |c| c as f64);
         let r = self.doc(|d| d.range());
         if let Some((a, b)) = r {
             self.shared.send(Play::Play { from: a, to: b, at });
@@ -611,6 +655,20 @@ impl Logic {
         self.shared.send(Play::Stop { at });
         self.shared.playing.store(false, Ordering::Relaxed);
         self.shared.pos.store(at.to_bits(), Ordering::Relaxed);
+        self.seek = None;
+    }
+
+    /// A click put the cursor somewhere without selecting (on the wave or on a marker): playing, playback jumps there;
+    /// stopped or paused, the next Play starts there (Edison's; issue #480).
+    fn cursor_clicked(&mut self) {
+        let Some((cursor, range)) = self.doc(|d| d.sel.is_none().then(|| (d.cursor, d.range()))) else { return };
+        if !self.shared.playing.load(Ordering::Relaxed) {
+            self.seek = Some(cursor);
+            return;
+        }
+        if let Some((a, b)) = range {
+            self.shared.send(Play::Play { from: a, to: b, at: cursor as f64 });
+        }
     }
 
     fn toggle(a: &std::sync::atomic::AtomicBool) {
@@ -1014,6 +1072,7 @@ impl Logic {
         self.view.pressed = None;
         match d {
             Some(Drag::Scrub) => self.shared.send(Play::Scrub(None)),
+            Some(Drag::Select { .. } | Drag::Flag { moved: false, .. }) => self.cursor_clicked(),
             Some(Drag::Knob { .. } | Drag::Fader(_) | Drag::CurvePoint(_)) => self.amp_changed(),
             _ => {}
         }
@@ -2991,6 +3050,9 @@ mod win32 {
                     os_hostlink::to_host(self.hwnd as isize, os_hostlink::Cmd::Changed, 0);
                 }
             }
+            if self.logic.take_edit() && self.logic.hosted {
+                os_hostlink::to_host(self.hwnd as isize, os_hostlink::Cmd::Edited, 0);
+            }
         }
 
         fn run(&mut self, acts: Vec<Act>) {
@@ -3115,7 +3177,7 @@ mod win32 {
                     self.run(acts);
                     1
                 }
-                Cmd::Changed | Cmd::Note | Cmd::Automate | Cmd::Audio | Cmd::Notes => 0,
+                Cmd::Changed | Cmd::Note | Cmd::Automate | Cmd::Audio | Cmd::Notes | Cmd::Edited => 0,
             }
         }
 
@@ -3386,6 +3448,9 @@ mod gui {
                 self.link.set_hint(&self.logic.hint);
                 self.link.to_host(Cmd::Changed, 0);
             }
+            if self.logic.take_edit() {
+                self.link.to_host(Cmd::Edited, 0);
+            }
             self.logic.hosted = self.link.hosted();
             // The host's frame was dragged to a new size.
             if let Some((w, h)) = self.link.take_size_request() {
@@ -3653,6 +3718,35 @@ mod tests {
         assert_eq!(l.doc(|d| d.sample.tempo), 128.0);
     }
 
+    /// The host hears of what the user changed in what it saves: a tool, a toggle; not zooming or scrolling, not
+    /// while a tool panel previews, not a state it loaded.
+    #[test]
+    fn edits_are_told_to_the_host() {
+        let mut l = logic();
+        load(&mut l, sine(4410));
+        assert!(!l.take_edit(), "the first look only notes what there is");
+        l.pick(&MenuReq::Main(MenuId::Zoom), Cmd::ZoomIn, 0.0, 0.0);
+        assert!(!l.take_edit(), "zooming is no edit");
+        let (x, y) = centre(&l, Target::Tool(1));
+        l.down(x, y, Btn::Left, Mods::default(), false);
+        l.up(Btn::Left);
+        assert!(l.take_edit(), "Normalize");
+        assert!(!l.take_edit(), "once");
+        l.pick(&MenuReq::Main(MenuId::Tools), Cmd::Tool(ToolCmd::Amp), 0.0, 0.0);
+        paint(&mut l);
+        l.set_amp_value(AmpCtl::Volume, 1.0);
+        let (x, y) = centre(&l, Target::Amp(AmpCtl::Preview));
+        l.down(x, y, Btn::Left, Mods::default(), false);
+        assert!(!l.take_edit(), "not while the panel previews");
+        let (x, y) = centre(&l, Target::Amp(AmpCtl::Accept));
+        l.down(x, y, Btn::Left, Mods::default(), false);
+        assert!(l.view.amp.is_none());
+        assert!(l.take_edit(), "accepted");
+        l.shared.restore(l.shared.saved());
+        l.poll();
+        assert!(!l.take_edit(), "a state the host loaded");
+    }
+
     #[test]
     fn tools_left_and_right() {
         let mut l = logic();
@@ -3832,6 +3926,64 @@ mod tests {
         assert!(l.shared.playing.load(Ordering::Relaxed));
         assert_eq!(l.shared.cmds.lock().unwrap().last(), Some(&Play::Play { from: 0, to: 999, at: 0.0 }));
         assert_eq!(l.menu(&MenuReq::Max).find("1GB"), Some(Cmd::Max(11)));
+    }
+
+    /// Play starts where a click put the cursor while stopped or paused, and a click while playing jumps there; with
+    /// no click since, Stop starts over and Pause goes on where it was, as in Edison (issue #480).
+    #[test]
+    fn play_follows_the_cursor() {
+        fn press(l: &mut Logic, (x, y): (f32, f32)) {
+            l.down(x, y, Btn::Left, Mods::default(), false);
+            l.up(Btn::Left);
+        }
+        fn last(l: &Logic) -> Option<Play> {
+            l.shared.cmds.lock().unwrap().last().copied()
+        }
+        let mut l = logic();
+        load(&mut l, sine(44100));
+        l.doc(|d| d.view.snap_on = false);
+        let lane = l.layout().lane();
+        let at = |px: f32| (f64::from(px) * 44100.0 / f64::from(lane.w)).round();
+        let (play, stop) = (centre(&l, Target::Transport(Tr::Play)), centre(&l, Target::Transport(Tr::Stop)));
+        let from_at = |at: f64| Some(Play::Play { from: 0, to: 44099, at });
+        // Stopped, a click: Play starts there.
+        press(&mut l, (lane.x + 100.0, lane.cy()));
+        press(&mut l, play);
+        assert_eq!(last(&l), from_at(at(100.0)));
+        // Playing, a click: playback jumps there.
+        press(&mut l, (lane.x + 200.0, lane.cy()));
+        assert_eq!(last(&l), from_at(at(200.0)));
+        assert!(l.shared.playing.load(Ordering::Relaxed));
+        // Paused where the audio thread got to, no click: Play goes on from there.
+        press(&mut l, play);
+        assert_eq!(last(&l), Some(Play::Pause));
+        l.shared.pos.store(30000f64.to_bits(), Ordering::Relaxed);
+        press(&mut l, play);
+        assert_eq!(last(&l), from_at(30000.0));
+        // Paused, a click: Play starts there.
+        press(&mut l, play);
+        press(&mut l, (lane.x + 50.0, lane.cy()));
+        assert_eq!(last(&l), Some(Play::Pause), "a click while paused waits for Play");
+        press(&mut l, play);
+        assert_eq!(last(&l), from_at(at(50.0)));
+        // Stopped, no click: Play starts over.
+        press(&mut l, stop);
+        press(&mut l, play);
+        assert_eq!(last(&l), from_at(0.0));
+        // Stopped, a click: Play starts there.
+        press(&mut l, stop);
+        press(&mut l, (lane.x + 150.0, lane.cy()));
+        press(&mut l, play);
+        assert_eq!(last(&l), from_at(at(150.0)));
+        // A drag that selects plays the selection, as before (from its start: the audio thread starts a position
+        // outside it there).
+        press(&mut l, stop);
+        l.down(lane.x + 100.0, lane.cy(), Btn::Left, Mods::default(), false);
+        l.moved(lane.x + 300.0, lane.cy(), Mods::default());
+        l.up(Btn::Left);
+        press(&mut l, play);
+        let (a, b) = l.doc(|d| d.sel).unwrap();
+        assert_eq!(last(&l), Some(Play::Play { from: a, to: b, at: 0.0 }));
     }
 
     #[test]

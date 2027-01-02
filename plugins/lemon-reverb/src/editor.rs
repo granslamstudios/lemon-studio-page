@@ -12,7 +12,7 @@
 use std::any::Any;
 use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
 use std::sync::Arc;
-use os_plugkit::time::Instant;
+use std::time::Instant;
 
 use nih_plug::prelude::*;
 use os_engine::effects::reverb::{self as dsp, PARAMS};
@@ -742,7 +742,7 @@ mod win32 {
                     }
                     1
                 }
-                Cmd::Changed | Cmd::Note | Cmd::Automate | Cmd::Audio | Cmd::Resizable | Cmd::SetSize | Cmd::Notes => 0,
+                Cmd::Changed | Cmd::Note | Cmd::Automate | Cmd::Audio | Cmd::Resizable | Cmd::SetSize | Cmd::Notes | Cmd::Edited => 0,
             }
         }
 

@@ -8,6 +8,7 @@
 #![allow(semicolon_in_expressions_from_non_local_macros)]
 
 pub mod dsp;
+#[cfg(feature = "editor")]
 pub mod editor;
 pub mod fx;
 pub mod params;
@@ -34,6 +35,8 @@ pub struct Processed {
     /// New whenever what the voices play changes: the engine takes each processed sample once.
     pub serial: u64,
     pub sample: Option<Arc<Sample>>,
+    /// **(Lemon Studio)** `sample` reversed, when the host asks for it (`FxKey::reversed`).
+    pub reversed: Option<Arc<Sample>>,
     /// **(Lemon Studio)** The played sample kept on disk (Keep on disk), in place of `sample`.
     pub disk: Option<Arc<stream::Played>>,
     /// The played sample's loop (start and end frame, both inclusive), whether or not voices use it.
@@ -59,6 +62,61 @@ struct SummarySlot {
     version: u64,
     asked: bool,
     summary: Option<Arc<stream::Summary>>,
+}
+
+/// A played sample built once for every instance that plays it: `sample` is shared.
+#[derive(Clone)]
+struct SharedBuilt {
+    sample: Arc<Sample>,
+    looped: Option<(usize, usize)>,
+    per_file_frame: f64,
+}
+
+/// One built played sample, by what it was built from: the decode (the file's one shared copy), what the steps know
+/// of the file, and the settings. Kept while an instance plays it.
+struct BuiltEntry {
+    raw: std::sync::Weak<Sample>,
+    source: fx::Source,
+    key: FxKey,
+    sample: std::sync::Weak<Sample>,
+    looped: Option<(usize, usize)>,
+    per_file_frame: f64,
+}
+
+/// **(Lemon Studio)** Every played sample built in this process. Channels that play the same file with the same
+/// settings share one copy, and a played sample that comes out as the file's frames unchanged is the decode itself
+/// (a project with many channels on one sample would otherwise hold it once per channel).
+static BUILT: Mutex<Vec<BuiltEntry>> = Mutex::new(Vec::new());
+
+fn find_built(list: &[BuiltEntry], raw: &Arc<Sample>, source: &fx::Source, key: &FxKey) -> Option<SharedBuilt> {
+    list.iter().filter(|e| std::ptr::eq(e.raw.as_ptr(), Arc::as_ptr(raw)) && e.source == *source && e.key == *key).find_map(|e| {
+        Some(SharedBuilt { sample: e.sample.upgrade()?, looped: e.looped, per_file_frame: e.per_file_frame })
+    })
+}
+
+/// `fx::build`, shared with the other instances (`BUILT`). Built outside the lock; when another instance built the
+/// same meanwhile, its copy is taken and this one let go.
+fn shared_build(raw: &Arc<Sample>, source: &fx::Source, key: &FxKey) -> SharedBuilt {
+    if let Some(b) = find_built(&BUILT.lock().unwrap_or_else(|e| e.into_inner()), raw, source, key) {
+        return b;
+    }
+    let b = fx::build(raw, source, key);
+    let sample = if b.sample == **raw { raw.clone() } else { Arc::new(b.sample) };
+    let mine = SharedBuilt { sample, looped: b.looped, per_file_frame: b.per_file_frame };
+    let mut list = BUILT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(theirs) = find_built(&list, raw, source, key) {
+        return theirs;
+    }
+    list.retain(|e| e.sample.strong_count() > 0 && e.raw.strong_count() > 0);
+    list.push(BuiltEntry {
+        raw: Arc::downgrade(raw),
+        source: *source,
+        key: *key,
+        sample: Arc::downgrade(&mine.sample),
+        looped: mine.looped,
+        per_file_frame: mine.per_file_frame,
+    });
+    mine
 }
 
 /// State shared by the audio thread, the background task and the editor.
@@ -131,11 +189,7 @@ pub fn source_bits(path: &Path) -> u32 {
 /// reading its audio. **(Lemon Studio)** Loops are read from WAV files only (not yet from a WavPack file's wrapper).
 pub fn source_info(path: &Path) -> (u32, fx::Source) {
     let mut src = fx::Source::default();
-    #[cfg(not(target_arch = "wasm32"))]
-    let file = std::fs::File::open(path);
-    #[cfg(target_arch = "wasm32")]
-    let file = os_paths::fs::read(path).map(std::io::Cursor::new);
-    let Ok(mut f) = file else {
+    let Ok(mut f) = std::fs::File::open(path) else {
         return (16, src);
     };
     let mut head = Vec::new();
@@ -395,7 +449,8 @@ impl Shared {
             return;
         }
         let (layout, source, path) = (*self.layout.lock().unwrap(), *self.source.lock().unwrap(), self.loaded_path());
-        let stream = layout.and_then(|l| self.streams(params, &source, &l).map(|lp| (l, lp)));
+        // A channel that keeps a reversed copy plays from memory: the copy is made from the decoded frames.
+        let stream = layout.filter(|_| !key.reversed).and_then(|l| self.streams(params, &source, &l).map(|lp| (l, lp)));
         // Only the settings it was made for change: what plays stays.
         let restamp = || {
             if let Some(p) = self.processed.lock().unwrap().as_mut().filter(|p| p.version == version) {
@@ -423,7 +478,7 @@ impl Shared {
             if let Some(disk) = disk {
                 let played = stream::Played::new(disk, &points, old.as_deref());
                 params.frames.store(l.frames as u32, Ordering::Relaxed);
-                self.store(Processed { version, key, disk_key: dk, serial: 0, sample: None, disk: Some(Arc::new(played)), looped: lp, file_frames: l.frames as f64 });
+                self.store(Processed { version, key, disk_key: dk, serial: 0, sample: None, reversed: None, disk: Some(Arc::new(played)), looped: lp, file_frames: l.frames as f64 });
                 // The file plays from disk: its decoded frames are let go.
                 let mut raw = self.raw.lock().unwrap();
                 if self.raw_version.load(Ordering::Acquire) == version {
@@ -438,13 +493,15 @@ impl Shared {
             return;
         }
         let raw = self.decoded(version, &path);
-        let built = raw.map(|r| (fx::build(&r, &source, &key), r.frames()));
+        let built = raw.map(|r| (shared_build(&r, &source, &key), r.frames()));
         params.frames.store(built.as_ref().map_or(0, |(b, _)| b.sample.frames() as u32), Ordering::Relaxed);
         let (sample, looped, file_frames) = match built {
-            Some((b, raw_frames)) => (Some(Arc::new(b.sample)), b.looped, raw_frames as f64 * b.per_file_frame),
+            Some((b, raw_frames)) => (Some(b.sample), b.looped, raw_frames as f64 * b.per_file_frame),
             None => (None, None, 0.0),
         };
-        self.store(Processed { version, key, disk_key: dk, serial: 0, sample, disk: None, looped, file_frames });
+        // Reversed audio clips play a reversed copy (spec: ui/audio-clip-pitch-reverse.md).
+        let reversed = sample.as_deref().filter(|_| key.reversed).map(|s| Arc::new(dsp::reversed(s)));
+        self.store(Processed { version, key, disk_key: dk, serial: 0, sample, reversed, disk: None, looped, file_frames });
     }
 
     /// Makes `p` the processed sample, with a serial of its own.
@@ -548,10 +605,7 @@ impl Shared {
             return;
         }
         let (s, p) = (self.clone(), params.clone());
-        #[cfg(not(target_arch = "wasm32"))]
         std::thread::spawn(move || s.precompute(&p));
-        #[cfg(target_arch = "wasm32")]
-        wasm_thread::spawn(move || s.precompute(&p));
     }
 
     /// True when the processed sample is out of date for the current settings.
@@ -648,6 +702,7 @@ pub fn block(p: &SamplerParams, tempo: f64, bend: f64) -> dsp::Block {
 /// The voices play a processed sample from now on.
 fn take(engine: &mut dsp::Engine, p: &Processed) {
     engine.sample = p.sample.clone();
+    engine.reversed = p.reversed.clone();
     engine.set_disk(p.disk.clone());
     engine.looped = p.looped;
     engine.file_frames = p.file_frames;
@@ -660,7 +715,13 @@ impl LemonSampler {
         let want = (self.shared.raw_version.load(Ordering::Acquire), p.fx_key(self.shared.tempo(), self.shared.rate()), p.disk_key());
         if self.requested != Some(want) {
             self.requested = Some(want);
-            ctx.execute_background(Task::Precompute);
+            // An offline render waits for it: what it renders never lags the settings (a reversed copy asked for just
+            // before an export, for one).
+            if self.offline {
+                self.shared.precompute(&self.params);
+            } else {
+                ctx.execute_background(Task::Precompute);
+            }
         }
         // A note started where nothing of the file on disk is held: a played sample that holds it is made.
         if self.engine.disk().is_some_and(|d| d.news()) {
@@ -690,6 +751,7 @@ impl LemonSampler {
             NoteEvent::PolyModulation { voice_id, poly_modulation_id, normalized_offset, .. } => match poly_modulation_id {
                 params::START_OFFSET_POLY => self.engine.start_later(voice_id, normalized_offset, blk),
                 params::CLIP_END_POLY => self.engine.end_at(voice_id, normalized_offset, blk),
+                params::CLIP_REVERSE_POLY if normalized_offset > 0.5 => self.engine.reverse(voice_id),
                 // The note's mod X / mod Y in knob units (the filter knobs' 0..1), added to the knobs for its voice.
                 params::MOD_X_POLY => self.engine.modulate(voice_id, Some(normalized_offset), None),
                 params::MOD_Y_POLY => self.engine.modulate(voice_id, None, Some(normalized_offset)),
@@ -747,6 +809,7 @@ impl Plugin for LemonSampler {
         })
     }
 
+    #[cfg(feature = "editor")]
     fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
         Some(Box::new(editor::SamplerEditor::new(self.params.clone(), self.shared.clone())))
     }
@@ -837,16 +900,15 @@ impl Plugin for LemonSampler {
 // CLAP id and VST3 class id keep the spelling of the plugin's earlier "Open" name: hosts find saved sessions'
 // plugins by them (spec: plugins/plugin-formats.md, identity).
 impl ClapPlugin for LemonSampler {
-    const CLAP_ID: &'static str = "org.openstudio.open-sampler";
+    const CLAP_ID: &'static str = "org.lemonstudio.lemon-sampler";
     const CLAP_DESCRIPTION: Option<&'static str> = Some("Lemon Studio's sampler instrument");
     const CLAP_MANUAL_URL: Option<&'static str> = None;
     const CLAP_SUPPORT_URL: Option<&'static str> = None;
     const CLAP_FEATURES: &'static [ClapFeature] = &[ClapFeature::Instrument, ClapFeature::Sampler, ClapFeature::Stereo];
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl Vst3Plugin for LemonSampler {
-    const VST3_CLASS_ID: [u8; 16] = *b"OpenStudioSamplr";
+    const VST3_CLASS_ID: [u8; 16] = *b"LemonStudioSmplr";
     const VST3_SUBCATEGORIES: &'static [Vst3SubCategory] = &[Vst3SubCategory::Instrument, Vst3SubCategory::Sampler];
 }
 
@@ -855,13 +917,33 @@ impl Vst3Plugin for LemonSampler {
 #[cfg(not(feature = "linked"))]
 nih_export_clap!(LemonSampler);
 #[cfg(not(feature = "linked"))]
-#[cfg(not(target_arch = "wasm32"))]
 nih_export_vst3!(LemonSampler);
 os_plugkit::linked_clap_entry!(LemonSampler);
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Instances that play the same file with the same settings share one played sample; one that is the file's
+    /// frames unchanged is the decode itself; other settings build another.
+    #[test]
+    fn instances_share_the_played_sample() {
+        let raw = Arc::new(Sample { rate: 44100, left: (0..1000).map(|i| (i as f32 * 0.01).sin()).collect(), right: vec![0.25; 1000] });
+        let src = fx::Source::default();
+        let plain = FxKey::neutral();
+        let a = super::shared_build(&raw, &src, &plain);
+        assert!(Arc::ptr_eq(&a.sample, &raw), "unchanged frames are the decode");
+        let mut rev = FxKey::neutral();
+        rev.fx.flags |= os_model::SampleFx::REVERSE;
+        let b = super::shared_build(&raw, &src, &rev);
+        let c = super::shared_build(&raw, &src, &rev);
+        assert!(!Arc::ptr_eq(&b.sample, &raw));
+        assert!(Arc::ptr_eq(&b.sample, &c.sample), "the same settings share one build");
+        assert_eq!(*b.sample, fx::build(&raw, &src, &rev).sample);
+        drop((b, c));
+        let d = super::shared_build(&raw, &src, &rev);
+        assert_eq!(*d.sample, fx::build(&raw, &src, &rev).sample, "built again once no one held it");
+    }
 
     /// A plugin at 48 kHz playing a sine of `hz` (half scale), with its parameters' defaults.
     fn plugin(hz: f64) -> LemonSampler {

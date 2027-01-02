@@ -31,7 +31,7 @@ pub struct Osc3Editor {
     #[cfg_attr(not(windows), allow(dead_code))]
     hwnd: Arc<AtomicIsize>,
     /// Linux and macOS: the open editor's thread waker, for the same.
-    #[cfg(any(target_os = "linux", target_os = "macos", target_arch = "wasm32"))]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     slot: os_plugkit::gui::Slot,
 }
 
@@ -42,7 +42,7 @@ impl Osc3Editor {
             shared,
             scale: AtomicU32::new(1f32.to_bits()),
             hwnd: Arc::new(AtomicIsize::new(0)),
-            #[cfg(any(target_os = "linux", target_os = "macos", target_arch = "wasm32"))]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             slot: Default::default(),
         }
     }
@@ -50,7 +50,7 @@ impl Osc3Editor {
     fn notify(&self) {
         #[cfg(windows)]
         win32::post_changed(self.hwnd.load(Ordering::Acquire));
-        #[cfg(any(target_os = "linux", target_os = "macos", target_arch = "wasm32"))]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         os_plugkit::gui::notify(&self.slot);
     }
 }
@@ -59,8 +59,6 @@ impl Editor for Osc3Editor {
     fn spawn(&self, parent: ParentWindowHandle, context: Arc<dyn GuiContext>) -> Box<dyn Any + Send> {
         let scale = f32::from_bits(self.scale.load(Ordering::Relaxed));
         match parent {
-            #[cfg(target_arch = "wasm32")]
-            ParentWindowHandle::WebCanvas(id) => Box::new(gui::open(id, scale, self.params.clone(), self.shared.clone(), context, &self.slot)),
             #[cfg(windows)]
             ParentWindowHandle::Win32Hwnd(hwnd) => {
                 Box::new(win32::open(hwnd, scale, self.params.clone(), self.shared.clone(), context, self.hwnd.clone()))
@@ -181,6 +179,9 @@ pub struct Logic {
     pub hint: String,
     copied: Option<f32>,
     pub hosted: bool,
+    /// Writes to the state from the editor, and how many of them the host was told of (`take_edit`).
+    made: std::cell::Cell<u64>,
+    told: u64,
 }
 
 /// The knobs an envelope node edits: horizontal first.
@@ -196,9 +197,25 @@ fn env_point_ids(p: &str, i: u8) -> Vec<String> {
 }
 
 impl Logic {
+    /// The parameters, for a write to the state from the editor: counted for the host (`take_edit`).
+    pub fn raw(&self) -> &Arc<Osc3Params> {
+        self.made.set(self.made.get() + 1);
+        &self.params
+    }
+
+    /// Whether the host is to be told of edits made since the last call (host link `Edited`): once a drag is let go,
+    /// so a drag is one edit.
+    pub fn take_edit(&mut self) -> bool {
+        if self.made.get() == self.told || self.drag.is_some() {
+            return false;
+        }
+        self.told = self.made.get();
+        true
+    }
+
     pub fn new(params: Arc<Osc3Params>, shared: Arc<Shared>, ctx: Option<Arc<dyn GuiContext>>) -> Self {
         let vals = Vals::new(&*params, params.live.clone(), ctx);
-        let mut l = Logic { vals, params, shared, view: ViewState::default(), hits: Vec::new(), drag: None, hint: String::new(), copied: None, hosted: false };
+        let mut l = Logic { vals, params, shared, view: ViewState::default(), hits: Vec::new(), drag: None, hint: String::new(), copied: None, hosted: false, made: std::cell::Cell::new(0), told: 0 };
         l.sync_sample();
         l
     }
@@ -214,7 +231,7 @@ impl Logic {
     /// Loads `path` as the custom shape's sample (the file dialog's pick); the hint says how it went.
     pub fn load(&mut self, path: &str) {
         let name = view::file_name(path).to_string();
-        self.hint = match self.shared.load(path, &self.params) {
+        self.hint = match self.shared.load(path, self.raw()) {
             Ok(()) => format!("Custom shape sample: {name}"),
             Err(_) => format!("Custom shape sample: {name} could not be read"),
         };
@@ -755,6 +772,9 @@ mod win32 {
                     os_hostlink::to_host(self.hwnd as isize, os_hostlink::Cmd::Changed, 0);
                 }
             }
+            if self.logic.take_edit() && self.logic.hosted {
+                os_hostlink::to_host(self.hwnd as isize, os_hostlink::Cmd::Edited, 0);
+            }
         }
 
         fn run(&mut self, acts: Vec<Act>) {
@@ -837,7 +857,7 @@ mod win32 {
                     }
                     1
                 }
-                Cmd::Changed | Cmd::Note | Cmd::Automate | Cmd::Audio | Cmd::Resizable | Cmd::SetSize | Cmd::Notes => 0,
+                Cmd::Changed | Cmd::Note | Cmd::Automate | Cmd::Audio | Cmd::Resizable | Cmd::SetSize | Cmd::Notes | Cmd::Edited => 0,
             }
         }
 
@@ -892,7 +912,7 @@ mod win32 {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", target_arch = "wasm32"))]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod gui {
     use std::sync::atomic::Ordering;
     use std::sync::Arc;
@@ -1070,6 +1090,9 @@ mod gui {
                 self.link.set_hint(&self.logic.hint);
                 self.link.to_host(Cmd::Changed, 0);
             }
+            if self.logic.take_edit() {
+                self.link.to_host(Cmd::Edited, 0);
+            }
             self.sync_link();
         }
 
@@ -1157,10 +1180,6 @@ mod gui {
 
     /// The open sample dialog: the desktop's own (through its portal on Linux; on macOS AppKit's, run on the main
     /// thread), as Lemon Sampler's.
-    #[cfg(target_arch = "wasm32")]
-    fn file_dialog(win: &Window) -> Option<String> { win.file_dialog(false) }
-
-    #[cfg(not(target_arch = "wasm32"))]
     fn file_dialog(win: &Window) -> Option<String> {
         if os_plugkit::no_modal() {
             return None;
@@ -1381,7 +1400,9 @@ mod tests {
         assert_eq!(l.hint, "Osc 1 shape");
         // The dialog's pick: a period of a square, 8 points.
         let path = wav("square.wav", &[16384, 16384, 16384, 16384, -16384, -16384, -16384, -16384]);
+        let _ = l.take_edit();
         l.load(&path);
+        assert!(l.take_edit(), "the host hears of the sample");
         assert_eq!(l.hint, "Custom shape sample: square.wav");
         assert_eq!(*l.params.sample_path.read().unwrap(), path);
         assert_eq!(l.view.sample.path, path);

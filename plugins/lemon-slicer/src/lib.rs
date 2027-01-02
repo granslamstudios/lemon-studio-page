@@ -10,6 +10,7 @@
 
 pub mod dsp;
 pub mod dump;
+#[cfg(feature = "editor")]
 pub mod editor;
 pub mod params;
 pub mod slicing;
@@ -200,6 +201,7 @@ impl Plugin for LemonSlicer {
         self.params.clone()
     }
 
+    #[cfg(feature = "editor")]
     fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
         Some(Box::new(editor::SlicerEditor::new(self.params.clone(), self.shared.clone())))
     }
@@ -276,14 +278,13 @@ impl Plugin for LemonSlicer {
 }
 
 impl ClapPlugin for LemonSlicer {
-    const CLAP_ID: &'static str = "org.openstudio.lemon-slicer";
+    const CLAP_ID: &'static str = "org.lemonstudio.lemon-slicer";
     const CLAP_DESCRIPTION: Option<&'static str> = Some("Lemon Studio's loop slicer");
     const CLAP_MANUAL_URL: Option<&'static str> = None;
     const CLAP_SUPPORT_URL: Option<&'static str> = None;
     const CLAP_FEATURES: &'static [ClapFeature] = &[ClapFeature::Instrument, ClapFeature::Sampler, ClapFeature::Stereo];
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl Vst3Plugin for LemonSlicer {
     const VST3_CLASS_ID: [u8; 16] = *b"LemonStudioSlicr";
     const VST3_SUBCATEGORIES: &'static [Vst3SubCategory] = &[Vst3SubCategory::Instrument, Vst3SubCategory::Sampler];

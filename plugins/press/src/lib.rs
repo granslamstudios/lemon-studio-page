@@ -11,6 +11,7 @@
 
 pub mod ctl;
 pub mod edit;
+#[cfg(feature = "editor")]
 pub mod editor;
 pub mod view;
 
@@ -193,6 +194,7 @@ impl Plugin for Press {
         self.params.clone()
     }
 
+    #[cfg(feature = "editor")]
     fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
         Some(Box::new(editor::PressEditor::new(self.params.clone())))
     }
@@ -232,14 +234,13 @@ impl Plugin for Press {
 }
 
 impl ClapPlugin for Press {
-    const CLAP_ID: &'static str = "org.openstudio.press";
+    const CLAP_ID: &'static str = "org.lemonstudio.press";
     const CLAP_DESCRIPTION: Option<&'static str> = Some("Lemon Studio's multiband maximiser");
     const CLAP_MANUAL_URL: Option<&'static str> = None;
     const CLAP_SUPPORT_URL: Option<&'static str> = None;
     const CLAP_FEATURES: &'static [ClapFeature] = &[ClapFeature::AudioEffect, ClapFeature::Compressor, ClapFeature::Limiter, ClapFeature::Stereo];
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl Vst3Plugin for Press {
     const VST3_CLASS_ID: [u8; 16] = *b"LemonStudioPress";
     const VST3_SUBCATEGORIES: &'static [Vst3SubCategory] = &[Vst3SubCategory::Fx, Vst3SubCategory::Dynamics];
@@ -287,11 +288,11 @@ mod tests {
         assert_eq!(p.dsp.state(), &State::new_default());
     }
 
-    /// Every factory preset (`crates/os-app/factory-presets/Press/`, spec: plugins/factory-presets.md) holds the
+    /// Every factory preset (`crates/os-session/factory-presets/Press/`, spec: plugins/factory-presets.md) holds the
     /// plugin's saved state with a Maximus state that reads; Default is the starting state.
     #[test]
     fn factory_presets_hold_readable_states() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/os-app/factory-presets/Press");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/os-session/factory-presets/Press");
         let (mut n, mut walk) = (0, vec![root.clone()]);
         while let Some(d) = walk.pop() {
             for e in std::fs::read_dir(&d).unwrap() {
@@ -305,7 +306,7 @@ mod tests {
                 let mut part = b.splitn(3, |&c| c == b'\n');
                 assert_eq!(part.next(), Some(&b"OSPRESET 1"[..]), "{p:?}");
                 let head = std::str::from_utf8(part.next().unwrap()).unwrap();
-                assert!(head.starts_with("plugin=Press\tid=clap:org.openstudio.press\t") && !head.contains("body="), "{p:?}");
+                assert!(head.starts_with("plugin=Press\tid=clap:org.lemonstudio.press\t") && !head.contains("body="), "{p:?}");
                 let fl = fl_from_plugin_state(part.next().unwrap()).unwrap_or_else(|| panic!("{p:?}"));
                 let st = State::from_bytes(&fl).unwrap_or_else(|| panic!("{p:?}"));
                 if p == root.join("Default.ospreset") {

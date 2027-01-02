@@ -259,6 +259,9 @@ pub struct Logic {
     /// The random preset last made.
     random: u32,
     pub hosted: bool,
+    /// Edits written to the state, and how many of them the host was told of (`take_edit`).
+    made: u64,
+    told: u64,
     /// The keyboard hidden, as the host asks for the editor's size.
     no_keys: Arc<AtomicBool>,
 }
@@ -281,6 +284,8 @@ impl Logic {
             curve_clip: None,
             random: 1,
             hosted: false,
+            made: 0,
+            told: 0,
             no_keys,
         };
         l.reload();
@@ -317,6 +322,16 @@ impl Logic {
     }
 
     /// An edit: the edited state becomes the plugin's and the audio thread plays it; during a drag on the next tick.
+    /// Whether the host is to be told of edits made since the last call (host link `Edited`): once a drag is let go,
+    /// so a drag is one edit.
+    pub fn take_edit(&mut self) -> bool {
+        if self.made == self.told || self.drag.is_some() {
+            return false;
+        }
+        self.told = self.made;
+        true
+    }
+
     fn commit(&mut self) {
         self.pending = true;
         if self.drag.is_none() {
@@ -331,6 +346,8 @@ impl Logic {
         // The state was replaced meanwhile: show that one.
         if !self.params.stored(self.version, self.st.to_bytes()) || !self.params.play(self.version, Patch::new(self.st.clone())) {
             self.reload();
+        } else {
+            self.made += 1;
         }
     }
 
@@ -724,7 +741,8 @@ impl Logic {
         m
     }
 
-    /// The Options menu (`plugins/ogun.md`, "Controls and ranges"); what is not done is disabled.
+    /// The Options menu (`plugins/ogun.md`, "Controls and ranges"); Resynthesis (not done) and the rows Ogun itself
+    /// greys are disabled.
     fn options_menu(&self) -> MenuDef<Cmd> {
         let check = |m: &mut MenuDef<Cmd>, f: Flag, l: &str| {
             let on = ctl::get(&self.st, Field::Flag(f)) != 0;
@@ -753,7 +771,6 @@ impl Logic {
         tone.head("Portamento", Cmd::None);
         check(&mut tone, Flag::Porta, "Portamento");
         check(&mut tone, Flag::PortaVariable, "Variable time");
-        check(&mut tone, Flag::OneVoice, "Limit to 1 voice per key");
         let mut limit = Self::radios(Field::PortaLimit, &ctl::PORTA_LIMITS, i32::from(self.st.porta_limit));
         limit.sep(Cmd::None);
         tone.submenu("Limit", limit, Cmd::None);
@@ -762,8 +779,19 @@ impl Logic {
             tone.add(MenuItem::item(l).mark(Mark::Radio(self.st.quality == v as i32)), Cmd::Set(Field::Quality, v as i32));
         }
         tone.sep(Cmd::None);
-        off(&mut tone, "Key");
-        off(&mut tone, "Velocity");
+        // Key and Velocity hold the manual's switches. Ogun greys "Link key to pitch" (shown as stored), the key to
+        // seed 1 row and the velocity to attack rows (plugins/ogun.md, "The block after the ints"); link velocity to
+        // volume is stored and, as in Ogun's renders, changes nothing heard.
+        let mut key = MenuDef::new(MenuStyle::Context);
+        key.add(MenuItem::item("Link key to pitch").mark(Mark::Check(self.st.key_pitch != 0)).enabled(false), Cmd::None);
+        off(&mut key, "Link key to timbre Seed 1");
+        check(&mut key, Flag::OneVoice, "Limit to 1 voice per key");
+        tone.submenu("Key", key, Cmd::None);
+        let mut vel = MenuDef::new(MenuStyle::Context);
+        check(&mut vel, Flag::VelVol, "Link velocity to volume");
+        off(&mut vel, "Link velocity to attack time");
+        off(&mut vel, "Link velocity to attack length");
+        tone.submenu("Velocity", vel, Cmd::None);
         m.submenu("Tone", tone, Cmd::None);
         m.sep(Cmd::None);
         check(&mut m, Flag::LinkRelease, "Link timbre release to volume decay");
@@ -1199,6 +1227,9 @@ mod win32 {
                     os_hostlink::to_host(self.hwnd as isize, os_hostlink::Cmd::Changed, 0);
                 }
             }
+            if self.logic.take_edit() && self.logic.hosted {
+                os_hostlink::to_host(self.hwnd as isize, os_hostlink::Cmd::Edited, 0);
+            }
         }
 
         fn run(&mut self, acts: Vec<Act>) {
@@ -1280,7 +1311,7 @@ mod win32 {
                     }
                     1
                 }
-                Cmd::Changed | Cmd::Note | Cmd::Automate | Cmd::Audio | Cmd::Resizable | Cmd::SetSize | Cmd::Notes => 0,
+                Cmd::Changed | Cmd::Note | Cmd::Automate | Cmd::Audio | Cmd::Resizable | Cmd::SetSize | Cmd::Notes | Cmd::Edited => 0,
             }
         }
 
@@ -1423,6 +1454,9 @@ mod gui {
                 self.link.to_host(Cmd::Changed, 0);
                 self.dirty = true;
             }
+            if self.logic.take_edit() {
+                self.link.to_host(Cmd::Edited, 0);
+            }
             self.logic.hosted = self.link.hosted();
         }
 
@@ -1551,7 +1585,10 @@ mod tests {
         l.poll();
         assert!(l.params.edit.lock().unwrap().is_some());
         l.delta(0.0, 25.0, Mods::default());
+        assert!(!l.take_edit(), "the host hears of a drag once it is let go");
         l.up(Btn::Left);
+        assert!(l.take_edit());
+        assert!(!l.take_edit(), "once");
         assert_eq!(saved(&l).ints[CUT], l.st.ints[CUT]);
         assert_eq!(l.params.edit.lock().unwrap().as_ref().unwrap().1.st.ints[CUT], l.st.ints[CUT]);
     }
@@ -1747,6 +1784,33 @@ mod tests {
         assert_eq!(saved(&l).ints[crate::state::CHORUS], 0);
         l.pick(&MenuReq::Options, Cmd::Effect(Fx::Reverb(false)), 0.0, 0.0);
         assert!(!saved(&l).reverb_on);
+    }
+
+    /// Tone > Velocity > Link velocity to volume flips the state's byte 222 and is shown ticked; Tone > Key holds
+    /// the one voice switch.
+    #[test]
+    fn tone_key_and_velocity() {
+        let mut l = logic();
+        let m = l.menu(&MenuReq::Options);
+        let cmd = m.find("Link velocity to volume").unwrap();
+        assert_eq!(cmd, Cmd::Toggle(Field::Flag(Flag::VelVol)));
+        assert_eq!(m.find("Limit to 1 voice per key"), Some(Cmd::Toggle(Field::Flag(Flag::OneVoice))));
+        assert_eq!(l.st.vel_vol, 1);
+        l.pick(&MenuReq::Options, cmd.clone(), 0.0, 0.0);
+        assert_eq!(saved(&l).vel_vol, 0);
+        assert_eq!(saved(&l).stream()[222], 0);
+        let ticked = |l: &Logic| {
+            let m = l.menu(&MenuReq::Options);
+            let tone = m.items.iter().position(|it| matches!(it, MenuItem::Item { label, .. } if label == "Tone")).unwrap();
+            let tone = m.sub(tone).unwrap();
+            let vel = tone.items.iter().position(|it| matches!(it, MenuItem::Item { label, .. } if label == "Velocity")).unwrap();
+            let vel = tone.sub(vel).unwrap();
+            matches!(&vel.items[0], MenuItem::Item { mark: Mark::Check(true), enabled: true, .. })
+        };
+        assert!(!ticked(&l));
+        l.pick(&MenuReq::Options, cmd, 0.0, 0.0);
+        assert_eq!(saved(&l).vel_vol, 1);
+        assert!(ticked(&l));
     }
 
     /// The hint names what the mouse is over; About shows and goes.

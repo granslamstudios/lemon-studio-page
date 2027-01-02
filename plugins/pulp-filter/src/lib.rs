@@ -11,6 +11,7 @@
 
 pub mod ctl;
 pub mod edit;
+#[cfg(feature = "editor")]
 pub mod editor;
 pub mod view;
 
@@ -211,6 +212,7 @@ impl Plugin for PulpFilter {
         self.params.clone()
     }
 
+    #[cfg(feature = "editor")]
     fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
         Some(Box::new(editor::PulpEditor::new(self.params.clone())))
     }
@@ -250,14 +252,13 @@ impl Plugin for PulpFilter {
 }
 
 impl ClapPlugin for PulpFilter {
-    const CLAP_ID: &'static str = "org.openstudio.pulp-filter";
+    const CLAP_ID: &'static str = "org.lemonstudio.pulp-filter";
     const CLAP_DESCRIPTION: Option<&'static str> = Some("Lemon Studio's pattern-controlled multi-filter");
     const CLAP_MANUAL_URL: Option<&'static str> = None;
     const CLAP_SUPPORT_URL: Option<&'static str> = None;
     const CLAP_FEATURES: &'static [ClapFeature] = &[ClapFeature::AudioEffect, ClapFeature::Filter, ClapFeature::Stereo];
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl Vst3Plugin for PulpFilter {
     const VST3_CLASS_ID: [u8; 16] = *b"LemonStudioPulpF";
     const VST3_SUBCATEGORIES: &'static [Vst3SubCategory] = &[Vst3SubCategory::Fx, Vst3SubCategory::Filter];
@@ -304,11 +305,11 @@ mod tests {
         assert_eq!(p.dsp.state(), &State::new_default());
     }
 
-    /// Every factory preset (`crates/os-app/factory-presets/Pulp Filter/`, spec: plugins/factory-presets.md) holds the
+    /// Every factory preset (`crates/os-session/factory-presets/Pulp Filter/`, spec: plugins/factory-presets.md) holds the
     /// plugin's saved state with a Love Philter state that reads.
     #[test]
     fn factory_presets_hold_readable_states() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/os-app/factory-presets/Pulp Filter");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/os-session/factory-presets/Pulp Filter");
         let (mut n, mut walk) = (0, vec![root]);
         while let Some(d) = walk.pop() {
             for e in std::fs::read_dir(&d).unwrap() {
@@ -322,7 +323,7 @@ mod tests {
                 let mut part = b.splitn(3, |&c| c == b'\n');
                 assert_eq!(part.next(), Some(&b"OSPRESET 1"[..]), "{p:?}");
                 let head = std::str::from_utf8(part.next().unwrap()).unwrap();
-                assert!(head.starts_with("plugin=Pulp Filter\tid=clap:org.openstudio.pulp-filter\t") && !head.contains("body="), "{p:?}");
+                assert!(head.starts_with("plugin=Pulp Filter\tid=clap:org.lemonstudio.pulp-filter\t") && !head.contains("body="), "{p:?}");
                 let fl = fl_from_plugin_state(part.next().unwrap()).unwrap_or_else(|| panic!("{p:?}"));
                 assert!(State::from_bytes(&fl).is_some(), "{p:?}");
                 n += 1;

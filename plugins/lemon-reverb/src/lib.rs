@@ -8,6 +8,7 @@
 // spec: plugins/lemon-reverb.md, plugins/fruity-reeverb-2.md, plugins/plugin-formats.md
 #![allow(semicolon_in_expressions_from_non_local_macros)]
 
+#[cfg(feature = "editor")]
 pub mod editor;
 pub mod params;
 pub mod room;
@@ -92,6 +93,7 @@ impl Plugin for LemonReverb {
         self.params.clone()
     }
 
+    #[cfg(feature = "editor")]
     fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
         Some(Box::new(editor::ReverbEditor::new(self.params.clone(), self.shared.clone())))
     }
@@ -126,14 +128,13 @@ impl Plugin for LemonReverb {
 }
 
 impl ClapPlugin for LemonReverb {
-    const CLAP_ID: &'static str = "org.openstudio.lemon-reverb";
+    const CLAP_ID: &'static str = "org.lemonstudio.lemon-reverb";
     const CLAP_DESCRIPTION: Option<&'static str> = Some("Lemon Studio's plate reverb");
     const CLAP_MANUAL_URL: Option<&'static str> = None;
     const CLAP_SUPPORT_URL: Option<&'static str> = None;
     const CLAP_FEATURES: &'static [ClapFeature] = &[ClapFeature::AudioEffect, ClapFeature::Reverb, ClapFeature::Stereo];
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl Vst3Plugin for LemonReverb {
     const VST3_CLASS_ID: [u8; 16] = *b"LemonStudioRevrb";
     const VST3_SUBCATEGORIES: &'static [Vst3SubCategory] = &[Vst3SubCategory::Fx, Vst3SubCategory::Reverb];

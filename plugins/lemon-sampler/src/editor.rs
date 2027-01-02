@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
 use std::sync::Arc;
-use os_plugkit::time::{Duration, Instant};
+use std::time::{Duration, Instant};
 
 use nih_plug::prelude::*;
 use os_ui::kit::menu::{Mark, MenuItem, MenuStyle};
@@ -35,7 +35,7 @@ pub struct SamplerEditor {
     #[cfg_attr(not(windows), allow(dead_code))]
     hwnd: Arc<AtomicIsize>,
     /// Linux and macOS: the open editor's thread waker, for the same.
-    #[cfg(any(target_os = "linux", target_os = "macos", target_arch = "wasm32"))]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     slot: os_plugkit::gui::Slot,
 }
 
@@ -46,7 +46,7 @@ impl SamplerEditor {
             shared,
             scale: AtomicU32::new(1f32.to_bits()),
             hwnd: Arc::new(AtomicIsize::new(0)),
-            #[cfg(any(target_os = "linux", target_os = "macos", target_arch = "wasm32"))]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             slot: Default::default(),
         }
     }
@@ -54,7 +54,7 @@ impl SamplerEditor {
     fn notify(&self) {
         #[cfg(windows)]
         win32::post_changed(self.hwnd.load(Ordering::Acquire));
-        #[cfg(any(target_os = "linux", target_os = "macos", target_arch = "wasm32"))]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         os_plugkit::gui::notify(&self.slot);
     }
 }
@@ -63,8 +63,6 @@ impl Editor for SamplerEditor {
     fn spawn(&self, parent: ParentWindowHandle, context: Arc<dyn GuiContext>) -> Box<dyn Any + Send> {
         let scale = f32::from_bits(self.scale.load(Ordering::Relaxed));
         match parent {
-            #[cfg(target_arch = "wasm32")]
-            ParentWindowHandle::WebCanvas(id) => Box::new(gui::open(id, scale, self.params.clone(), self.shared.clone(), context, &self.slot)),
             #[cfg(windows)]
             ParentWindowHandle::Win32Hwnd(hwnd) => {
                 Box::new(win32::open(hwnd, scale, self.params.clone(), self.shared.clone(), context, self.hwnd.clone()))
@@ -366,7 +364,7 @@ impl MenuDef {
     }
 
     /// The same menu as the shared editor kit's (its popups take that one).
-    #[cfg(any(target_os = "linux", target_os = "macos", target_arch = "wasm32"))]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn kit(&self) -> os_plugkit::MenuDef<Cmd> {
         os_plugkit::MenuDef {
             items: self.items.clone(),
@@ -455,11 +453,30 @@ pub struct Logic {
     /// Key held in the editor (preview) and its velocity.
     held: Option<(u8, u8)>,
     pub hosted: bool,
+    /// Writes to the state from the editor, and how many of them the host was told of (`take_edit`).
+    made: std::cell::Cell<u64>,
+    told: u64,
     /// TIME knob drags: the position before snapping to whole steps.
     time_drag: f32,
 }
 
 impl Logic {
+    /// The parameters, for a write to the state from the editor: counted for the host (`take_edit`).
+    pub fn raw(&self) -> &Arc<SamplerParams> {
+        self.made.set(self.made.get() + 1);
+        &self.params
+    }
+
+    /// Whether the host is to be told of edits made since the last call (host link `Edited`): once a drag is let go,
+    /// so a drag is one edit.
+    pub fn take_edit(&mut self) -> bool {
+        if self.made.get() == self.told || self.drag.is_some() {
+            return false;
+        }
+        self.told = self.made.get();
+        true
+    }
+
     pub fn new(params: Arc<SamplerParams>, shared: Arc<Shared>, ctx: Option<Arc<dyn GuiContext>>) -> Self {
         Logic {
             vals: Vals::new(&params),
@@ -473,6 +490,8 @@ impl Logic {
             copied: None,
             held: None,
             hosted: false,
+            made: std::cell::Cell::new(0),
+            told: 0,
             time_drag: 0.0,
         }
     }
@@ -636,7 +655,7 @@ impl Logic {
             Target::SubTab(i) => self.view.sub = i,
             Target::FxPage(i) => self.view.fx_page = i,
             Target::FileOpen | Target::FileName => return vec![Act::OpenDialog],
-            Target::FileBrowse => return if cfg!(target_arch = "wasm32") { Vec::new() } else { vec![Act::Locate] },
+            Target::FileBrowse => return vec![Act::Locate],
             Target::FileClear => return vec![Act::Clear, Act::Repaint],
             Target::Key(k) => {
                 let vel = self.key_velocity(y);
@@ -1031,7 +1050,7 @@ impl Logic {
                 let has_path = !self.params.sample_path.read().map(|p| p.is_empty()).unwrap_or(true);
                 m.add(MenuItem::item("Reload").enabled(has_path), Cmd::Reload);
                 m.add(MenuItem::item("Save as...").enabled(has), Cmd::SaveAs);
-                m.add(MenuItem::item("Locate file").enabled(has_path && !cfg!(target_arch = "wasm32")), Cmd::Locate);
+                m.add(MenuItem::item("Locate file").enabled(has_path), Cmd::Locate);
                 // Audio on the clipboard: Windows and macOS so far.
                 let clip = cfg!(any(windows, target_os = "macos"));
                 m.add(MenuItem::item("Copy audio to clipboard").shortcut("Ctrl+C").enabled(has && clip), Cmd::CopyAudio);
@@ -1312,7 +1331,7 @@ pub fn wav_bytes(s: &os_engine::Sample, float: bool) -> Vec<u8> {
 pub fn paste_path() -> Option<PathBuf> {
     let d = os_paths::user_file("samples")?;
     std::fs::create_dir_all(&d).ok()?;
-    let t = os_plugkit::time::SystemTime::now().duration_since(os_plugkit::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     Some(d.join(format!("Pasted audio {t}.wav")))
 }
 
@@ -1477,7 +1496,7 @@ mod win32 {
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicIsize, Ordering};
     use std::sync::Arc;
-    use os_plugkit::time::Instant;
+    use std::time::Instant;
 
     use nih_plug::prelude::GuiContext;
     use os_plugkit::Opener;
@@ -1846,6 +1865,9 @@ mod win32 {
                     os_hostlink::to_host(self.hwnd as isize, os_hostlink::Cmd::Changed, 0);
                 }
             }
+            if self.logic.take_edit() && self.logic.hosted {
+                os_hostlink::to_host(self.hwnd as isize, os_hostlink::Cmd::Edited, 0);
+            }
         }
 
         /// Hover moves repaint only when the look under the mouse could change.
@@ -1933,7 +1955,7 @@ mod win32 {
                         repaint = true;
                     }
                     Act::Clear => {
-                        self.shared.clear(&self.params);
+                        self.shared.clear(self.logic.raw());
                         repaint = true;
                     }
                     Act::Reload => {
@@ -1986,7 +2008,7 @@ mod win32 {
         }
 
         fn load(&mut self, path: &str) {
-            match self.shared.load(path, &self.params) {
+            match self.shared.load(path, self.logic.raw()) {
                 Ok(()) => {
                     super::remember(path);
                     self.logic.view.wave_start = 0.0;
@@ -2037,7 +2059,7 @@ mod win32 {
                     }
                     1
                 }
-                Cmd::Changed | Cmd::Note | Cmd::Automate | Cmd::Audio | Cmd::Resizable | Cmd::SetSize | Cmd::Notes => 0,
+                Cmd::Changed | Cmd::Note | Cmd::Automate | Cmd::Audio | Cmd::Resizable | Cmd::SetSize | Cmd::Notes | Cmd::Edited => 0,
             }
         }
 
@@ -2466,7 +2488,7 @@ mod win32 {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", target_arch = "wasm32"))]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod gui {
     use std::sync::atomic::Ordering;
     use std::sync::Arc;
@@ -2670,6 +2692,9 @@ mod gui {
                 self.link.set_hint(&self.logic.hint);
                 self.link.to_host(Cmd::Changed, 0);
             }
+            if self.logic.take_edit() {
+                self.link.to_host(Cmd::Edited, 0);
+            }
             self.sync_link();
         }
 
@@ -2762,7 +2787,7 @@ mod gui {
                         self.dirty = true;
                     }
                     Act::Clear => {
-                        self.shared.clear(&self.params);
+                        self.shared.clear(self.logic.raw());
                         self.dirty = true;
                     }
                     Act::Reload => {
@@ -2776,12 +2801,8 @@ mod gui {
                         let s = self.shared.whole();
                         if let (Some(s), Some(path)) = (s, file_dialog(&self.win, true)) {
                             let path = if path.to_ascii_lowercase().ends_with(".wav") { path } else { format!("{path}.wav") };
-                            #[cfg(target_arch = "wasm32")]
-                            let result=self.win.save_sample(super::wav_bytes(&s,true));
-                            #[cfg(not(target_arch = "wasm32"))]
-                            let result=std::fs::write(&path, super::wav_bytes(&s, true)).map_err(|e|e.to_string());
-                            self.logic.hint = match result {
-                                Ok(()) => if cfg!(target_arch = "wasm32") { "Sample download started".into() } else { format!("Saved {path}") },
+                            self.logic.hint = match std::fs::write(&path, super::wav_bytes(&s, true)) {
+                                Ok(()) => format!("Saved {path}"),
                                 Err(e) => format!("Could not save: {e}"),
                             };
                         }
@@ -2825,7 +2846,7 @@ mod gui {
         }
 
         fn load(&mut self, path: &str) {
-            match self.shared.load(path, &self.params) {
+            match self.shared.load(path, self.logic.raw()) {
                 Ok(()) => {
                     super::remember(path);
                     self.logic.view.wave_start = 0.0;
@@ -2871,10 +2892,6 @@ mod gui {
 
     /// The open / save sample dialog: the desktop's own (through its portal on Linux; on macOS AppKit's, run on the main
     /// thread).
-    #[cfg(target_arch = "wasm32")]
-    fn file_dialog(win: &Window, save: bool) -> Option<String> { win.file_dialog(save) }
-
-    #[cfg(not(target_arch = "wasm32"))]
     fn file_dialog(win: &Window, save: bool) -> Option<String> {
         if os_plugkit::no_modal() {
             return None;

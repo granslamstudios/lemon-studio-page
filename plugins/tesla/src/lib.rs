@@ -11,6 +11,7 @@
 #![allow(semicolon_in_expressions_from_non_local_macros)]
 
 pub mod doc;
+#[cfg(feature = "editor")]
 pub mod editor;
 pub mod env;
 pub mod peaks;
@@ -503,6 +504,7 @@ impl Plugin for Tesla {
         self.params.clone()
     }
 
+    #[cfg(feature = "editor")]
     fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
         Some(Box::new(editor::TeslaEditor::new(self.params.clone())))
     }
@@ -656,14 +658,13 @@ impl Plugin for Tesla {
 }
 
 impl ClapPlugin for Tesla {
-    const CLAP_ID: &'static str = "org.openstudio.tesla";
+    const CLAP_ID: &'static str = "org.lemonstudio.tesla";
     const CLAP_DESCRIPTION: Option<&'static str> = Some("Lemon Studio's audio editor and recorder");
     const CLAP_MANUAL_URL: Option<&'static str> = None;
     const CLAP_SUPPORT_URL: Option<&'static str> = None;
     const CLAP_FEATURES: &'static [ClapFeature] = &[ClapFeature::AudioEffect, ClapFeature::Utility, ClapFeature::Stereo];
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl Vst3Plugin for Tesla {
     const VST3_CLASS_ID: [u8; 16] = *b"LemonStudioTesla";
     const VST3_SUBCATEGORIES: &'static [Vst3SubCategory] = &[Vst3SubCategory::Fx, Vst3SubCategory::Tools];

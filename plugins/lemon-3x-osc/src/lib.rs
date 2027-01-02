@@ -8,6 +8,7 @@
 #![allow(semicolon_in_expressions_from_non_local_macros)]
 
 pub mod dsp;
+#[cfg(feature = "editor")]
 pub mod editor;
 pub mod params;
 pub mod view;
@@ -213,6 +214,7 @@ impl Plugin for LemonTrio {
         self.params.clone()
     }
 
+    #[cfg(feature = "editor")]
     fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
         Some(Box::new(editor::Osc3Editor::new(self.params.clone(), self.shared.clone())))
     }
@@ -310,16 +312,15 @@ impl Plugin for LemonTrio {
 // CLAP id and VST3 class id keep the spelling of the plugin's earlier "Open" name: hosts find saved sessions'
 // plugins by them (spec: plugins/plugin-formats.md, identity).
 impl ClapPlugin for LemonTrio {
-    const CLAP_ID: &'static str = "org.openstudio.open-3x-osc";
+    const CLAP_ID: &'static str = "org.lemonstudio.lemon-trio";
     const CLAP_DESCRIPTION: Option<&'static str> = Some("Lemon Studio's three-oscillator synthesizer");
     const CLAP_MANUAL_URL: Option<&'static str> = None;
     const CLAP_SUPPORT_URL: Option<&'static str> = None;
     const CLAP_FEATURES: &'static [ClapFeature] = &[ClapFeature::Instrument, ClapFeature::Synthesizer, ClapFeature::Stereo];
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl Vst3Plugin for LemonTrio {
-    const VST3_CLASS_ID: [u8; 16] = *b"OpenStudio3xOsc!";
+    const VST3_CLASS_ID: [u8; 16] = *b"LemonStudioTrio!";
     const VST3_SUBCATEGORIES: &'static [Vst3SubCategory] = &[Vst3SubCategory::Instrument, Vst3SubCategory::Synth];
 }
 
@@ -328,7 +329,6 @@ impl Vst3Plugin for LemonTrio {
 #[cfg(not(feature = "linked"))]
 nih_export_clap!(LemonTrio);
 #[cfg(not(feature = "linked"))]
-#[cfg(not(target_arch = "wasm32"))]
 nih_export_vst3!(LemonTrio);
 os_plugkit::linked_clap_entry!(LemonTrio);
 

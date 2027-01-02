@@ -10,6 +10,7 @@
 #![allow(semicolon_in_expressions_from_non_local_macros)]
 
 pub mod analyzer;
+#[cfg(feature = "editor")]
 pub mod editor;
 pub mod params;
 pub mod view;
@@ -168,6 +169,7 @@ impl Plugin for LemonEq {
         self.params.clone()
     }
 
+    #[cfg(feature = "editor")]
     fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
         Some(Box::new(editor::EqEditor::new(self.params.clone(), self.shared.clone())))
     }
@@ -220,16 +222,15 @@ impl Plugin for LemonEq {
 // CLAP id and VST3 class id keep the spelling of the plugin's earlier "Open" name: hosts find saved sessions'
 // plugins by them (spec: plugins/plugin-formats.md, identity).
 impl ClapPlugin for LemonEq {
-    const CLAP_ID: &'static str = "org.openstudio.open-parametric-eq-2";
+    const CLAP_ID: &'static str = "org.lemonstudio.lemon-parametric-eq";
     const CLAP_DESCRIPTION: Option<&'static str> = Some("Lemon Studio's 7-band parametric EQ");
     const CLAP_MANUAL_URL: Option<&'static str> = None;
     const CLAP_SUPPORT_URL: Option<&'static str> = None;
     const CLAP_FEATURES: &'static [ClapFeature] = &[ClapFeature::AudioEffect, ClapFeature::Equalizer, ClapFeature::Stereo];
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl Vst3Plugin for LemonEq {
-    const VST3_CLASS_ID: [u8; 16] = *b"OpenStudioParEQ2";
+    const VST3_CLASS_ID: [u8; 16] = *b"LemonStudioParEQ";
     const VST3_SUBCATEGORIES: &'static [Vst3SubCategory] = &[Vst3SubCategory::Fx, Vst3SubCategory::Eq];
 }
 
@@ -238,6 +239,5 @@ impl Vst3Plugin for LemonEq {
 #[cfg(not(feature = "linked"))]
 nih_export_clap!(LemonEq);
 #[cfg(not(feature = "linked"))]
-#[cfg(not(target_arch = "wasm32"))]
 nih_export_vst3!(LemonEq);
 os_plugkit::linked_clap_entry!(LemonEq);

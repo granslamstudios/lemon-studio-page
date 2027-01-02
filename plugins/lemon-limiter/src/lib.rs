@@ -8,6 +8,7 @@
 // spec: plugins/lemon-limiter.md, plugins/fruity-limiter-dsp.md, plugins/plugin-formats.md
 #![allow(semicolon_in_expressions_from_non_local_macros)]
 
+#[cfg(feature = "editor")]
 pub mod editor;
 pub mod params;
 pub mod view;
@@ -161,6 +162,7 @@ impl Plugin for LemonLimiter {
         self.params.clone()
     }
 
+    #[cfg(feature = "editor")]
     fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
         Some(Box::new(editor::LimiterEditor::new(self.params.clone(), self.shared.clone())))
     }
@@ -214,14 +216,13 @@ impl Plugin for LemonLimiter {
 }
 
 impl ClapPlugin for LemonLimiter {
-    const CLAP_ID: &'static str = "org.openstudio.lemon-limiter";
+    const CLAP_ID: &'static str = "org.lemonstudio.lemon-limiter";
     const CLAP_DESCRIPTION: Option<&'static str> = Some("Lemon Studio's limiter, compressor and noise gate");
     const CLAP_MANUAL_URL: Option<&'static str> = None;
     const CLAP_SUPPORT_URL: Option<&'static str> = None;
     const CLAP_FEATURES: &'static [ClapFeature] = &[ClapFeature::AudioEffect, ClapFeature::Limiter, ClapFeature::Compressor, ClapFeature::Gate, ClapFeature::Stereo];
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl Vst3Plugin for LemonLimiter {
     const VST3_CLASS_ID: [u8; 16] = *b"LemonStudioLimit";
     const VST3_SUBCATEGORIES: &'static [Vst3SubCategory] = &[Vst3SubCategory::Fx, Vst3SubCategory::Dynamics];

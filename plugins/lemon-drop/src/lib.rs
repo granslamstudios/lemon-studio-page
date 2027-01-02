@@ -12,14 +12,18 @@
 
 pub mod analysis;
 pub mod display;
+#[cfg(feature = "editor")]
 pub mod editor;
 #[cfg(windows)]
+#[cfg(feature = "editor")]
 pub mod float;
 #[cfg(target_os = "macos")]
 #[path = "float_mac.rs"]
+#[cfg(feature = "editor")]
 pub mod float;
 #[cfg(target_os = "linux")]
 #[path = "float_x11.rs"]
+#[cfg(feature = "editor")]
 pub mod float;
 pub mod state;
 pub mod view;
@@ -120,7 +124,7 @@ pub struct Shared {
     /// The floating display window (Win32: its HWND; macOS: see `float_mac`; X11: 1 while its thread runs, -1 when it could not open; 0 = none).
     pub float: AtomicIsize,
     /// The floating display's GUI thread; dropping it closes the window (macOS, X11).
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(all(feature = "editor", any(target_os = "macos", target_os = "linux")))]
     pub float_thread: Mutex<Option<os_plugkit::gui::EditorThread>>,
 }
 
@@ -131,7 +135,7 @@ impl Default for Shared {
             rate: AtomicU32::new(44100),
             viewers: AtomicUsize::new(0),
             float: AtomicIsize::new(0),
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            #[cfg(all(feature = "editor", any(target_os = "macos", target_os = "linux")))]
             float_thread: Mutex::new(None),
         }
     }
@@ -217,7 +221,7 @@ impl LemonDrop {
 impl Drop for LemonDrop {
     fn drop(&mut self) {
         // The floating display outlives the editor, not the plugin.
-        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+        #[cfg(all(feature = "editor", any(windows, target_os = "macos", target_os = "linux")))]
         float::close(&self.shared);
     }
 }
@@ -240,6 +244,7 @@ impl Plugin for LemonDrop {
         self.params.clone()
     }
 
+    #[cfg(feature = "editor")]
     fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
         Some(Box::new(editor::DropEditor::new(self.params.clone(), self.shared.clone())))
     }
@@ -262,14 +267,13 @@ impl Plugin for LemonDrop {
 }
 
 impl ClapPlugin for LemonDrop {
-    const CLAP_ID: &'static str = "org.openstudio.lemon-drop";
+    const CLAP_ID: &'static str = "org.lemonstudio.lemon-drop";
     const CLAP_DESCRIPTION: Option<&'static str> = Some("Lemon Studio's audio visualizer");
     const CLAP_MANUAL_URL: Option<&'static str> = None;
     const CLAP_SUPPORT_URL: Option<&'static str> = None;
     const CLAP_FEATURES: &'static [ClapFeature] = &[ClapFeature::AudioEffect, ClapFeature::Analyzer, ClapFeature::Stereo];
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl Vst3Plugin for LemonDrop {
     const VST3_CLASS_ID: [u8; 16] = *b"LemonStudioDrops";
     const VST3_SUBCATEGORIES: &'static [Vst3SubCategory] = &[Vst3SubCategory::Fx, Vst3SubCategory::Analyzer];
@@ -310,11 +314,11 @@ mod tests {
         assert_eq!(p.current().1.gain, 0);
     }
 
-    /// Every factory preset (`crates/os-app/factory-presets/Lemon Drop/`, spec: plugins/lemon-drop.md "Presets") holds
+    /// Every factory preset (`crates/os-session/factory-presets/Lemon Drop/`, spec: plugins/lemon-drop.md "Presets") holds
     /// the plugin's saved state with a version 9 state that reads and writes back as it is; Default is a new Lemon Drop.
     #[test]
     fn factory_presets_hold_readable_states() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/os-app/factory-presets/Lemon Drop");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/os-session/factory-presets/Lemon Drop");
         let (mut n, mut walk) = (0, vec![root.clone()]);
         while let Some(d) = walk.pop() {
             for e in std::fs::read_dir(&d).unwrap() {
@@ -327,7 +331,7 @@ mod tests {
                 let mut part = b.splitn(3, |&c| c == b'\n');
                 assert_eq!(part.next(), Some(&b"OSPRESET 1"[..]), "{p:?}");
                 let head = std::str::from_utf8(part.next().unwrap()).unwrap();
-                assert!(head.starts_with("plugin=Lemon Drop\tid=clap:org.openstudio.lemon-drop\t") && !head.contains("body="), "{p:?}");
+                assert!(head.starts_with("plugin=Lemon Drop\tid=clap:org.lemonstudio.lemon-drop\t") && !head.contains("body="), "{p:?}");
                 let fl = fl_from_plugin_state(part.next().unwrap()).unwrap_or_else(|| panic!("{p:?}"));
                 let st = State::from_bytes(&fl).unwrap_or_else(|| panic!("{p:?}"));
                 assert_eq!(st.to_bytes(), fl, "{p:?}");
