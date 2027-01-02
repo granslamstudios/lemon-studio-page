@@ -32,6 +32,8 @@
 
 ---
 
+THIS IS A MODIFIED VERSION OF A WEB PORT I FOUND, it’s not mine.
+
 ## What is Lemon Studio?
 
 Lemon Studio is a pattern-based music production program. You build patterns in the instrument rack and piano roll, lay
